@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nearby Marketplace - NESCA</title>
+  <link rel="stylesheet" href="app.css" />
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+</head>
+<body>
+  <header>
+    <div class="nav-inner">
+      <a class="brand" href="index.html">NESCA Prototypes</a>
+      <nav>
+        <a href="nearby.html" class="active">Nearby Marketplace</a>
+        <a href="feed.html">Social Feed</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="card">
+      <h1>Live Nearby Marketplace</h1>
+
+      <div class="controls">
+        <button id="btn-locate" type="button">Use my location</button>
+        <input id="manual-location" type="text" placeholder="Or enter city/area (e.g., Jayanagar, Bengaluru)" />
+        <button id="btn-geocode" type="button" class="secondary">Set location</button>
+      </div>
+      <div id="current-location" class="meta">No location selected yet.</div>
+
+      <div class="controls">
+        <input id="search-input" type="text" placeholder="Try: pharmacies near me, cafe, plumber..." />
+        <select id="radius-select" aria-label="Search radius">
+          <option value="1000">1 km</option>
+          <option value="2000" selected>2 km</option>
+          <option value="5000">5 km</option>
+          <option value="10000">10 km</option>
+        </select>
+        <button id="btn-search" type="button">Search</button>
+        <button id="btn-retry" type="button" class="secondary hidden">Retry</button>
+      </div>
+    </div>
+
+    <div id="status-box" class="status info hidden"></div>
+
+    <div class="card">
+      <div id="map"></div>
+      <div id="results-summary" class="meta"></div>
+      <div id="results-list" class="place-list"></div>
+      <p class="attribution">
+        Map data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>.
+      </p>
+    </div>
+  </main>
+
+  <script src="config.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script>
+    const API_BASE = window.APP_CONFIG.API_BASE_URL.replace(/\/$/, "");
+    const TIMEOUT_MS = window.APP_CONFIG.REQUEST_TIMEOUT_MS || 65000;
+
+    let currentCoords = null;
+    let requestCounter = 0;
+    let lastAction = null;
+
+    const map = L.map("map").setView([12.9279, 77.5937], 13);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: '&copy; OpenStreetMap contributors',
+      maxZoom: 19,
+    }).addTo(map);
+    const markersLayer = L.layerGroup().addTo(map);
+
+    const statusBox = document.getElementById("status-box");
+    const locLabel = document.getElementById("current-location");
+    const resultsList = document.getElementById("results-list");
+    const resultsSummary = document.getElementById("results-summary");
+    const retryBtn = document.getElementById("btn-retry");
+
+    function showStatus(message, type = "info", showRetry = false) {
+      statusBox.textContent = message;
+      statusBox.className = `status ${type}`;
+      statusBox.classList.remove("hidden");
+      retryBtn.classList.toggle("hidden", !showRetry);
+    }
+
+    function clearStatus() {
+      statusBox.classList.add("hidden");
+      retryBtn.classList.add("hidden");
+    }
+
+    function isSafeHttpUrl(url) {
+      try {
+        const parsed = new URL(url);
+        return parsed.protocol === "http:" || parsed.protocol === "https:";
+      } catch {
+        return false;
+      }
+    }
+
+    async function fetchWithTimeout(url, timeoutMs = TIMEOUT_MS) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const response = await fetch(url, { signal: controller.signal });
+        return response;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    function setLocation(lat, lon, label) {
+      currentCoords = { lat, lon, label };
+      locLabel.textContent = `Current location: ${label} (${lat.toFixed(4)}, ${lon.toFixed(4)})`;
+      map.setView([lat, lon], 14);
+      const q = document.getElementById("search-input").value.trim();
+      if (q) runSearch();
+    }
+
+    function handleGeolocation() {
+      if (!navigator.geolocation) {
+        showStatus("Geolocation is not supported by your browser. Please enter a location manually.", "warn");
+        return;
+      }
+      showStatus("Detecting your location...", "info");
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          clearStatus();
+          setLocation(pos.coords.latitude, pos.coords.longitude, "Detected GPS location");
+        },
+        (err) => {
+          if (err.code === err.PERMISSION_DENIED) {
+            showStatus("Location access was denied. Enter a city or area manually above.", "warn");
+          } else {
+            showStatus("Could not detect your location. Enter a city or area manually above.", "warn");
+          }
+        },
+        { enableHighAccuracy: false, timeout: 10000 }
+      );
+    }
+
+    async function handleManualGeocode() {
+      const q = document.getElementById("manual-location").value.trim();
+      if (q.length < 2) {
+        showStatus("Please enter at least 2 characters for the location.", "warn");
+        return;
+      }
+      lastAction = handleManualGeocode;
+      const myReqId = ++requestCounter;
+      showStatus("Looking up location... (If the server is waking up, this can take about a minute.)", "info");
+
+      try {
+        const resp = await fetchWithTimeout(`${API_BASE}/api/geocode?q=${encodeURIComponent(q)}`);
+        if (myReqId !== requestCounter) return;
+
+        if (resp.status === 429) {
+          showStatus("Rate limit reached while looking up location. Please wait a moment and retry.", "error", true);
+          return;
+        }
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          showStatus(err.detail || "Location service is temporarily unavailable.", "error", true);
+          return;
+        }
+
+        const data = await resp.json();
+        if (!data.results || data.results.length === 0) {
+          showStatus(`No location found for "${q}". Try adding a city or country.`, "warn");
+          return;
+        }
+
+        const top = data.results[0];
+        clearStatus();
+        setLocation(top.lat, top.lon, top.display_name);
+      } catch (err) {
+        if (myReqId !== requestCounter) return;
+        const msg = err.name === "AbortError"
+          ? "Request timed out while waking the server. Please retry."
+          : "Network error reaching the backend service. Please retry.";
+        showStatus(msg, "error", true);
+      }
+    }
+
+    function renderResults(data) {
+      markersLayer.clearLayers();
+      resultsList.innerHTML = "";
+
+      if (currentCoords) {
+        L.circleMarker([currentCoords.lat, currentCoords.lon], {
+          radius: 7,
+          color: "#1d4ed8",
+          fillColor: "#3b82f6",
+          fillOpacity: 0.9,
+        })
+          .bindPopup("Your location")
+          .addTo(markersLayer);
+      }
+
+      if (!data.results || data.results.length === 0) {
+        resultsSummary.textContent = `0 results within ${data.radius_m / 1000} km.`;
+        showStatus("No results found in this area. Try increasing the radius or using a simpler keyword.", "warn");
+        return;
+      }
+
+      clearStatus();
+      resultsSummary.textContent = `Showing ${data.count} nearby result(s) within ${data.radius_m / 1000} km (sorted by distance)${data.cached ? " · cached" : ""}.`;
+
+      const bounds = [];
+      if (currentCoords) bounds.push([currentCoords.lat, currentCoords.lon]);
+
+      data.results.forEach((place) => {
+        bounds.push([place.lat, place.lon]);
+
+        const marker = L.marker([place.lat, place.lon]).addTo(markersLayer);
+        const popupDiv = document.createElement("div");
+        const titleEl = document.createElement("strong");
+        titleEl.textContent = place.name;
+        const distEl = document.createElement("div");
+        distEl.textContent = `${place.distance_km} km away`;
+        popupDiv.appendChild(titleEl);
+        popupDiv.appendChild(distEl);
+        marker.bindPopup(popupDiv);
+
+        const item = document.createElement("div");
+        item.className = "place-item";
+
+        const header = document.createElement("div");
+        header.className = "place-header";
+
+        const nameEl = document.createElement("span");
+        nameEl.className = "place-name";
+        nameEl.textContent = place.name;
+
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent = `${place.distance_km} km · ${place.category}`;
+
+        header.appendChild(nameEl);
+        header.appendChild(badge);
+        item.appendChild(header);
+
+        if (place.address) {
+          const addr = document.createElement("div");
+          addr.className = "meta";
+          addr.textContent = `Address: ${place.address}`;
+          item.appendChild(addr);
+        }
+
+        if (place.opening_hours) {
+          const hours = document.createElement("div");
+          hours.className = "meta";
+          hours.textContent = `Hours: ${place.opening_hours}`;
+          item.appendChild(hours);
+        }
+
+        if (isSafeHttpUrl(place.osm_url)) {
+          const linkWrap = document.createElement("div");
+          linkWrap.className = "meta";
+          const link = document.createElement("a");
+          link.href = place.osm_url;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = "View on OpenStreetMap";
+          linkWrap.appendChild(link);
+          item.appendChild(linkWrap);
+        }
+
+        resultsList.appendChild(item);
+      });
+
+      if (bounds.length > 0) {
+        map.fitBounds(bounds, { padding: [25, 25], maxZoom: 15 });
+      }
+    }
+
+    async function runSearch() {
+      const q = document.getElementById("search-input").value.trim();
+      const radius = document.getElementById("radius-select").value;
+
+      if (!currentCoords) {
+        showStatus("Please set your location first (use GPS or enter a city/area).", "warn");
+        return;
+      }
+      if (!q) {
+        showStatus("Please enter what you are looking for (e.g., pharmacies near me).", "warn");
+        return;
+      }
+
+      lastAction = runSearch;
+      const myReqId = ++requestCounter;
+      showStatus("Searching nearby places... (If the server is waking up, this can take about a minute.)", "info");
+
+      try {
+        const url = `${API_BASE}/api/places?lat=${encodeURIComponent(currentCoords.lat)}&lon=${encodeURIComponent(currentCoords.lon)}&q=${encodeURIComponent(q)}&radius=${encodeURIComponent(radius)}`;
+        const resp = await fetchWithTimeout(url);
+        if (myReqId !== requestCounter) return;
+
+        if (resp.status === 429) {
+          showStatus("OpenStreetMap rate limit reached. Wait a few seconds and retry.", "error", true);
+          return;
+        }
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          showStatus(err.detail || "Nearby search service is currently down. Please retry.", "error", true);
+          return;
+        }
+
+        const data = await resp.json();
+        renderResults(data);
+      } catch (err) {
+        if (myReqId !== requestCounter) return;
+        const msg = err.name === "AbortError"
+          ? "Search timed out. Try a smaller radius or retry."
+          : "Could not reach the backend service. Please retry.";
+        showStatus(msg, "error", true);
+      }
+    }
+
+    document.getElementById("btn-locate").addEventListener("click", handleGeolocation);
+    document.getElementById("btn-geocode").addEventListener("click", handleManualGeocode);
+    document.getElementById("btn-search").addEventListener("click", runSearch);
+    document.getElementById("radius-select").addEventListener("change", () => {
+      if (currentCoords && document.getElementById("search-input").value.trim()) {
+        runSearch();
+      }
+    });
+    document.getElementById("btn-retry").addEventListener("click", () => {
+      if (lastAction) lastAction();
+    });
+  </script>
+</body>
+</html>
