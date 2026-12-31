@@ -3,333 +3,195 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Nearby Marketplace - NESCA</title>
+  <title>Live Nearby Marketplace — NESCA</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="stylesheet" href="app.css" />
-  <link
-    rel="stylesheet"
-    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-    crossorigin=""
-  />
 </head>
 <body>
-  <header>
-    <div class="nav-inner">
-      <a class="brand" href="index.html">NESCA Prototypes</a>
-      <nav>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand"><span class="live-dot"></span> NESCA Prototypes</a>
+      <nav class="nav-links">
         <a href="nearby.html" class="active">Nearby Marketplace</a>
         <a href="feed.html">Social Feed</a>
       </nav>
     </div>
   </header>
 
-  <main>
-    <div class="card">
-      <h1>Live Nearby Marketplace</h1>
+  <main class="container">
+    <section class="hero" style="margin-bottom: 20px;">
+      <span class="eyebrow">Scenario 1 • Live OpenStreetMap Data</span>
+      <h1 style="font-size: clamp(1.7rem, 3.2vw, 2.3rem);">Live Nearby Marketplace</h1>
+      <p class="subtitle">Detect your location or enter an area, then search in plain language.</p>
+    </section>
 
-      <div class="controls">
-        <button id="btn-locate" type="button">Use my location</button>
-        <input id="manual-location" type="text" placeholder="Or enter city/area (e.g., Jayanagar, Bengaluru)" />
-        <button id="btn-geocode" type="button" class="secondary">Set location</button>
+    <section class="card" style="padding: 20px;">
+      <div class="controls-row" style="margin-bottom: 10px;">
+        <button id="gpsBtn" class="btn btn-primary">📍 Use my location</button>
+        <input id="locationInput" class="input grow" placeholder="Or enter city/area (e.g., Jayanagar, Bengaluru)" />
+        <button id="setLocationBtn" class="btn btn-secondary">Set location</button>
       </div>
-      <div id="current-location" class="meta">No location selected yet.</div>
+      <div id="locationStatus" style="font-size: 0.85rem; color: var(--ink-muted); margin-bottom: 14px;">Location not set yet.</div>
 
-      <div class="controls">
-        <input id="search-input" type="text" placeholder="Try: pharmacies near me, cafe, plumber..." />
-        <select id="radius-select" aria-label="Search radius">
+      <div class="controls-row">
+        <input id="queryInput" class="input grow" placeholder="e.g., pharmacies near me, coffee shop, ATM" value="cafe" />
+        <select id="radiusSelect" class="select" style="width: 120px;">
           <option value="1000">1 km</option>
           <option value="2000" selected>2 km</option>
           <option value="5000">5 km</option>
-          <option value="10000">10 km</option>
         </select>
-        <button id="btn-search" type="button">Search</button>
-        <button id="btn-retry" type="button" class="secondary hidden">Retry</button>
+        <button id="searchBtn" class="btn btn-primary">Search</button>
+        <button id="retryBtn" class="btn btn-secondary">Retry</button>
       </div>
-    </div>
 
-    <div id="status-box" class="status info hidden"></div>
+      <div class="chips" id="quickChips">
+        <button class="chip" data-q="pharmacies near me">💊 Pharmacies</button>
+        <button class="chip active" data-q="cafe">☕ Cafes</button>
+        <button class="chip" data-q="hospital">🏥 Hospitals</button>
+        <button class="chip" data-q="atm">💳 ATMs</button>
+        <button class="chip" data-q="fuel">⛽ Fuel</button>
+      </div>
 
-    <div class="card">
-      <div id="map"></div>
-      <div id="results-summary" class="meta"></div>
-      <div id="results-list" class="place-list"></div>
-      <p class="attribution">
-        Map data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>.
-      </p>
+      <div id="bannerArea"></div>
+    </section>
+
+    <div id="map"></div>
+
+    <div class="meta-row">
+      <strong id="resultsCount">Ready to search</strong>
+      <span id="resultsHint" style="font-size: 0.82rem;">Click any card to open in Google Maps</span>
     </div>
+    <div id="results" class="item-list"></div>
   </main>
 
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="config.js"></script>
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script>
-    const API_BASE = window.APP_CONFIG.API_BASE_URL.replace(/\/$/, "");
-    const TIMEOUT_MS = window.APP_CONFIG.REQUEST_TIMEOUT_MS || 65000;
+    const API = (window.APP_CONFIG?.API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
+    const TIMEOUT = window.APP_CONFIG?.REQUEST_TIMEOUT_MS || 65000;
 
-    let currentCoords = null;
-    let requestCounter = 0;
-    let lastAction = null;
-
+    let currentLat = null, currentLon = null;
     const map = L.map("map").setView([12.9279, 77.5937], 13);
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      attribution: '&copy; OpenStreetMap contributors',
-      maxZoom: 19,
+      attribution: "&copy; OpenStreetMap contributors"
     }).addTo(map);
     const markersLayer = L.layerGroup().addTo(map);
 
-    const statusBox = document.getElementById("status-box");
-    const locLabel = document.getElementById("current-location");
-    const resultsList = document.getElementById("results-list");
-    const resultsSummary = document.getElementById("results-summary");
-    const retryBtn = document.getElementById("btn-retry");
+    const setBanner = (msg, type = "info") => {
+      document.getElementById("bannerArea").innerHTML = msg
+        ? `<div class="banner banner-${type}">${msg}</div>`
+        : "";
+    };
 
-    function showStatus(message, type = "info", showRetry = false) {
-      statusBox.textContent = message;
-      statusBox.className = `status ${type}`;
-      statusBox.classList.remove("hidden");
-      retryBtn.classList.toggle("hidden", !showRetry);
-    }
+    const showSkeletons = () => {
+      document.getElementById("results").innerHTML =
+        `<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>`;
+    };
 
-    function clearStatus() {
-      statusBox.classList.add("hidden");
-      retryBtn.classList.add("hidden");
-    }
-
-    function isSafeHttpUrl(url) {
-      try {
-        const parsed = new URL(url);
-        return parsed.protocol === "http:" || parsed.protocol === "https:";
-      } catch {
-        return false;
-      }
-    }
-
-    async function fetchWithTimeout(url, timeoutMs = TIMEOUT_MS) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      try {
-        const response = await fetch(url, { signal: controller.signal });
-        return response;
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-
-    function setLocation(lat, lon, label) {
-      currentCoords = { lat, lon, label };
-      locLabel.textContent = `Current location: ${label} (${lat.toFixed(4)}, ${lon.toFixed(4)})`;
-      map.setView([lat, lon], 14);
-      const q = document.getElementById("search-input").value.trim();
-      if (q) runSearch();
-    }
-
-    function handleGeolocation() {
-      if (!navigator.geolocation) {
-        showStatus("Geolocation is not supported by your browser. Please enter a location manually.", "warn");
-        return;
-      }
-      showStatus("Detecting your location...", "info");
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          clearStatus();
-          setLocation(pos.coords.latitude, pos.coords.longitude, "Detected GPS location");
-        },
-        (err) => {
-          if (err.code === err.PERMISSION_DENIED) {
-            showStatus("Location access was denied. Enter a city or area manually above.", "warn");
-          } else {
-            showStatus("Could not detect your location. Enter a city or area manually above.", "warn");
-          }
-        },
-        { enableHighAccuracy: false, timeout: 10000 }
-      );
-    }
-
-    async function handleManualGeocode() {
-      const q = document.getElementById("manual-location").value.trim();
-      if (q.length < 2) {
-        showStatus("Please enter at least 2 characters for the location.", "warn");
-        return;
-      }
-      lastAction = handleManualGeocode;
-      const myReqId = ++requestCounter;
-      showStatus("Looking up location... (If the server is waking up, this can take about a minute.)", "info");
-
-      try {
-        const resp = await fetchWithTimeout(`${API_BASE}/api/geocode?q=${encodeURIComponent(q)}`);
-        if (myReqId !== requestCounter) return;
-
-        if (resp.status === 429) {
-          showStatus("Rate limit reached while looking up location. Please wait a moment and retry.", "error", true);
-          return;
-        }
-        if (!resp.ok) {
-          const err = await resp.json().catch(() => ({}));
-          showStatus(err.detail || "Location service is temporarily unavailable.", "error", true);
-          return;
-        }
-
-        const data = await resp.json();
-        if (!data.results || data.results.length === 0) {
-          showStatus(`No location found for "${q}". Try adding a city or country.`, "warn");
-          return;
-        }
-
-        const top = data.results[0];
-        clearStatus();
-        setLocation(top.lat, top.lon, top.display_name);
-      } catch (err) {
-        if (myReqId !== requestCounter) return;
-        const msg = err.name === "AbortError"
-          ? "Request timed out while waking the server. Please retry."
-          : "Network error reaching the backend service. Please retry.";
-        showStatus(msg, "error", true);
-      }
-    }
-
-    function renderResults(data) {
-      markersLayer.clearLayers();
-      resultsList.innerHTML = "";
-
-      if (currentCoords) {
-        L.circleMarker([currentCoords.lat, currentCoords.lon], {
-          radius: 7,
-          color: "#1d4ed8",
-          fillColor: "#3b82f6",
-          fillOpacity: 0.9,
-        })
-          .bindPopup("Your location")
-          .addTo(markersLayer);
-      }
-
-      if (!data.results || data.results.length === 0) {
-        resultsSummary.textContent = `0 results within ${data.radius_m / 1000} km.`;
-        showStatus("No results found in this area. Try increasing the radius or using a simpler keyword.", "warn");
-        return;
-      }
-
-      clearStatus();
-      resultsSummary.textContent = `Showing ${data.count} nearby result(s) within ${data.radius_m / 1000} km (sorted by distance)${data.cached ? " · cached" : ""}.`;
-
-      const bounds = [];
-      if (currentCoords) bounds.push([currentCoords.lat, currentCoords.lon]);
-
-      data.results.forEach((place) => {
-        bounds.push([place.lat, place.lon]);
-
-        const marker = L.marker([place.lat, place.lon]).addTo(markersLayer);
-        const popupDiv = document.createElement("div");
-        const titleEl = document.createElement("strong");
-        titleEl.textContent = place.name;
-        const distEl = document.createElement("div");
-        distEl.textContent = `${place.distance_km} km away`;
-        popupDiv.appendChild(titleEl);
-        popupDiv.appendChild(distEl);
-        marker.bindPopup(popupDiv);
-
-        const item = document.createElement("div");
-        item.className = "place-item";
-
-        const header = document.createElement("div");
-        header.className = "place-header";
-
-        const nameEl = document.createElement("span");
-        nameEl.className = "place-name";
-        nameEl.textContent = place.name;
-
-        const badge = document.createElement("span");
-        badge.className = "badge";
-        badge.textContent = `${place.distance_km} km · ${place.category}`;
-
-        header.appendChild(nameEl);
-        header.appendChild(badge);
-        item.appendChild(header);
-
-        if (place.address) {
-          const addr = document.createElement("div");
-          addr.className = "meta";
-          addr.textContent = `Address: ${place.address}`;
-          item.appendChild(addr);
-        }
-
-        if (place.opening_hours) {
-          const hours = document.createElement("div");
-          hours.className = "meta";
-          hours.textContent = `Hours: ${place.opening_hours}`;
-          item.appendChild(hours);
-        }
-
-        if (isSafeHttpUrl(place.osm_url)) {
-          const linkWrap = document.createElement("div");
-          linkWrap.className = "meta";
-          const link = document.createElement("a");
-          link.href = place.osm_url;
-          link.target = "_blank";
-          link.rel = "noopener noreferrer";
-          link.textContent = "View on OpenStreetMap";
-          linkWrap.appendChild(link);
-          item.appendChild(linkWrap);
-        }
-
-        resultsList.appendChild(item);
-      });
-
-      if (bounds.length > 0) {
-        map.fitBounds(bounds, { padding: [25, 25], maxZoom: 15 });
-      }
+    async function fetchWithTimeout(url) {
+      const ctrl = new AbortController();
+      const id = setTimeout(() => ctrl.abort(), TIMEOUT);
+      try { return await fetch(url, { signal: ctrl.signal }); }
+      finally { clearTimeout(id); }
     }
 
     async function runSearch() {
-      const q = document.getElementById("search-input").value.trim();
-      const radius = document.getElementById("radius-select").value;
-
-      if (!currentCoords) {
-        showStatus("Please set your location first (use GPS or enter a city/area).", "warn");
+      if (currentLat === null || currentLon === null) {
+        setBanner("Please detect your location or enter an area first.", "error");
         return;
       }
-      if (!q) {
-        showStatus("Please enter what you are looking for (e.g., pharmacies near me).", "warn");
-        return;
-      }
-
-      lastAction = runSearch;
-      const myReqId = ++requestCounter;
-      showStatus("Searching nearby places... (If the server is waking up, this can take about a minute.)", "info");
+      const q = document.getElementById("queryInput").value.trim() || "cafe";
+      const radius = document.getElementById("radiusSelect").value;
+      setBanner("");
+      showSkeletons();
+      document.getElementById("resultsCount").textContent = "Searching live OpenStreetMap data…";
 
       try {
-        const url = `${API_BASE}/api/places?lat=${encodeURIComponent(currentCoords.lat)}&lon=${encodeURIComponent(currentCoords.lon)}&q=${encodeURIComponent(q)}&radius=${encodeURIComponent(radius)}`;
-        const resp = await fetchWithTimeout(url);
-        if (myReqId !== requestCounter) return;
-
-        if (resp.status === 429) {
-          showStatus("OpenStreetMap rate limit reached. Wait a few seconds and retry.", "error", true);
-          return;
-        }
-        if (!resp.ok) {
-          const err = await resp.json().catch(() => ({}));
-          showStatus(err.detail || "Nearby search service is currently down. Please retry.", "error", true);
-          return;
-        }
-
-        const data = await resp.json();
-        renderResults(data);
+        const res = await fetchWithTimeout(`${API}/api/places?lat=${currentLat}&lon=${currentLon}&q=${encodeURIComponent(q)}&radius=${radius}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Search failed. Please retry.");
+        renderPlaces(data.places || []);
       } catch (err) {
-        if (myReqId !== requestCounter) return;
-        const msg = err.name === "AbortError"
-          ? "Search timed out. Try a smaller radius or retry."
-          : "Could not reach the backend service. Please retry.";
-        showStatus(msg, "error", true);
+        document.getElementById("results").innerHTML = "";
+        document.getElementById("resultsCount").textContent = "0 results";
+        setBanner(err.name === "AbortError" ? "Request timed out. Wait a few seconds and retry." : err.message, "error");
       }
     }
 
-    document.getElementById("btn-locate").addEventListener("click", handleGeolocation);
-    document.getElementById("btn-geocode").addEventListener("click", handleManualGeocode);
-    document.getElementById("btn-search").addEventListener("click", runSearch);
-    document.getElementById("radius-select").addEventListener("change", () => {
-      if (currentCoords && document.getElementById("search-input").value.trim()) {
+    function renderPlaces(places) {
+      markersLayer.clearLayers();
+      L.circleMarker([currentLat, currentLon], { radius: 8, color: "#0f2b2e", fillColor: "#0d9488", fillOpacity: 0.9 })
+        .bindPopup("Your location").addTo(markersLayer);
+
+      document.getElementById("resultsCount").textContent = `Showing ${places.length} live result(s)`;
+      if (!places.length) {
+        document.getElementById("results").innerHTML = `<div class="banner banner-info">No places found in this radius. Try widening to 5 km or a different keyword.</div>`;
+        return;
+      }
+
+      document.getElementById("results").innerHTML = places.map((p, idx) => {
+        const gmaps = `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lon}`;
+        if (p.lat && p.lon) {
+          L.marker([p.lat, p.lon]).bindPopup(`<strong>${p.name}</strong><br>${p.distance_km ?? ""} km`).addTo(markersLayer);
+        }
+        return `
+          <a class="item-card" href="${gmaps}" target="_blank" rel="noopener" style="animation-delay:${Math.min(idx * 0.04, 0.3)}s">
+            <div style="flex:1">
+              <h3 class="item-title">${p.name}</h3>
+              <div class="item-meta">
+                ${p.category ? `<span class="badge badge-teal">${p.category}</span>` : ""}
+                ${p.distance_km !== undefined ? `<span>📍 ${p.distance_km} km away</span>` : ""}
+                ${p.address ? `<span>• ${p.address}</span>` : ""}
+              </div>
+            </div>
+            <span class="btn btn-secondary" style="padding:7px 12px;font-size:0.8rem;">Open map ↗</span>
+          </a>`;
+      }).join("");
+      map.setView([currentLat, currentLon], 14);
+    }
+
+    document.getElementById("gpsBtn").addEventListener("click", () => {
+      if (!navigator.geolocation) return setBanner("Geolocation is not supported by your browser.", "error");
+      document.getElementById("locationStatus").textContent = "Detecting GPS…";
+      navigator.geolocation.getCurrentPosition(pos => {
+        currentLat = +pos.coords.latitude.toFixed(4);
+        currentLon = +pos.coords.longitude.toFixed(4);
+        document.getElementById("locationStatus").textContent = `Current location: Detected GPS (${currentLat}, ${currentLon})`;
+        map.setView([currentLat, currentLon], 14);
         runSearch();
+      }, () => setBanner("Location permission denied. Enter a city or area manually.", "error"));
+    });
+
+    document.getElementById("setLocationBtn").addEventListener("click", async () => {
+      const text = document.getElementById("locationInput").value.trim();
+      if (!text) return;
+      setBanner("");
+      document.getElementById("locationStatus").textContent = "Geocoding…";
+      try {
+        const res = await fetchWithTimeout(`${API}/api/geocode?q=${encodeURIComponent(text)}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Could not find that location.");
+        currentLat = data.lat;
+        currentLon = data.lon;
+        document.getElementById("locationStatus").textContent = `Current location: ${data.display_name || text} (${currentLat.toFixed(4)}, ${currentLon.toFixed(4)})`;
+        runSearch();
+      } catch (err) {
+        setBanner(err.message, "error");
       }
     });
-    document.getElementById("btn-retry").addEventListener("click", () => {
-      if (lastAction) lastAction();
+
+    document.getElementById("searchBtn").addEventListener("click", runSearch);
+    document.getElementById("retryBtn").addEventListener("click", runSearch);
+    document.getElementById("radiusSelect").addEventListener("change", () => { if (currentLat !== null) runSearch(); });
+    document.getElementById("queryInput").addEventListener("keydown", e => { if (e.key === "Enter") runSearch(); });
+
+    document.querySelectorAll("#quickChips .chip").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#quickChips .chip").forEach(c => c.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById("queryInput").value = btn.dataset.q;
+        if (currentLat !== null) runSearch();
+      });
     });
   </script>
 </body>

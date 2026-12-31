@@ -3,39 +3,46 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NESCA Round 1 Prototypes</title>
+  <title>NESCA Round 1 — Live Prototypes</title>
   <link rel="stylesheet" href="app.css" />
 </head>
 <body>
-  <header>
-    <div class="nav-inner">
-      <a class="brand" href="index.html">NESCA Prototypes</a>
-      <nav>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand"><span class="live-dot"></span> NESCA Prototypes</a>
+      <nav class="nav-links">
         <a href="nearby.html">Nearby Marketplace</a>
         <a href="feed.html">Social Feed</a>
       </nav>
     </div>
   </header>
 
-  <main>
-    <div class="card">
-      <h1>NESCA Round 1 Screening Prototypes</h1>
-      <p>Two live prototypes running on real, public data with FastAPI and plain HTML/CSS/JS.</p>
-    </div>
+  <main class="container">
+    <section class="hero">
+      <span class="eyebrow">Round 1 Screening • Live Data</span>
+      <h1>Find what you need, <span class="underline-accent">live.</span></h1>
+      <p class="subtitle">Two focused, production-minded prototypes running on real public APIs with FastAPI, plain HTML/CSS/JS, fallback resilience, and in-memory caching.</p>
+    </section>
 
-    <div class="grid-2">
-      <div class="card">
-        <h2>1. Live Nearby Marketplace</h2>
-        <p>Find real nearby businesses and services using OpenStreetMap Nominatim and Overpass API.</p>
-        <a class="btn-link" href="nearby.html">Open Marketplace</a>
-      </div>
+    <section class="grid-2">
+      <article class="card card-delay-1">
+        <span class="badge badge-teal" style="margin-bottom: 12px;">Scenario 1</span>
+        <h2 style="margin: 0 0 8px; font-size: 1.35rem;">1. Live Nearby Marketplace</h2>
+        <p style="margin: 0 0 20px; color: var(--ink-muted);">
+          Detect GPS or search any city/area to discover real nearby businesses and services using OpenStreetMap (Nominatim + Photon fallback) and Overpass API on an interactive Leaflet map.
+        </p>
+        <a href="nearby.html" class="btn btn-primary">Open Marketplace →</a>
+      </article>
 
-      <div class="card">
-        <h2>2. Topic-Based Social Feed</h2>
-        <p>Multi-platform feed combining YouTube Data API v3 and Hacker News (coming in Phase 2).</p>
-        <a class="btn-link" href="feed.html">Open Social Feed</a>
-      </div>
-    </div>
+      <article class="card card-delay-2">
+        <span class="badge badge-teal" style="margin-bottom: 12px;">Scenario 2</span>
+        <h2 style="margin: 0 0 8px; font-size: 1.35rem;">2. Topic-Based Social Feed</h2>
+        <p style="margin: 0 0 20px; color: var(--ink-muted);">
+          Aggregate recent content by keyword or tag from YouTube Data API v3 and Hacker News (Algolia API) in a single, newest-first feed with source filtering and partial-failure resilience.
+        </p>
+        <a href="feed.html" class="btn btn-primary">Open Social Feed →</a>
+      </article>
+    </section>
   </main>
 </body>
 </html>
