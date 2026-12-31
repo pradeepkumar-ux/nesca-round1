@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Topic-Based Social Feed - NESCA</title>
+  <link rel="stylesheet" href="app.css" />
+  <style>
+    .filter-bar {
+      display: flex;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      margin-bottom: 1rem;
+    }
+    .filter-btn {
+      background: #e2e8f0;
+      color: var(--text);
+      padding: 0.4rem 0.85rem;
+      font-size: 0.85rem;
+    }
+    .filter-btn.active {
+      background: var(--primary);
+      color: #fff;
+    }
+    .feed-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.9rem;
+    }
+    .feed-card {
+      display: flex;
+      gap: 0.9rem;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.85rem;
+      background: #fff;
+      align-items: flex-start;
+    }
+    .feed-thumb {
+      width: 160px;
+      height: 90px;
+      object-fit: cover;
+      border-radius: 6px;
+      flex-shrink: 0;
+      background: #e2e8f0;
+    }
+    .feed-body {
+      flex: 1;
+      min-width: 0;
+    }
+    .feed-title {
+      font-weight: 700;
+      font-size: 1rem;
+      color: var(--text);
+      text-decoration: none;
+      display: block;
+      margin-bottom: 0.25rem;
+      word-break: break-word;
+    }
+    .feed-title:hover {
+      color: var(--primary);
+      text-decoration: underline;
+    }
+    .source-badge {
+      display: inline-block;
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 0.15rem 0.5rem;
+      border-radius: 999px;
+      margin-right: 0.4rem;
+    }
+    .source-youtube {
+      background: #fee2e2;
+      color: #991b1b;
+    }
+    .source-hacker_news {
+      background: #ffedd5;
+      color: #9a3412;
+    }
+    @media (max-width: 600px) {
+      .feed-card {
+        flex-direction: column;
+      }
+      .feed-thumb {
+        width: 100%;
+        height: auto;
+        aspect-ratio: 16 / 9;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="nav-inner">
+      <a class="brand" href="index.html">NESCA Prototypes</a>
+      <nav>
+        <a href="nearby.html">Nearby Marketplace</a>
+        <a href="feed.html" class="active">Social Feed</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="card">
+      <h1>Topic-Based Social Feed</h1>
+      <p class="meta">Recent content from YouTube Data API v3 and Hacker News (Algolia API), merged and sorted newest first.</p>
+      <div class="controls">
+        <input id="tags-input" type="text" value="ai, agents" placeholder="Enter tags separated by commas (e.g., ai, agents, llm)" />
+        <button id="btn-fetch" type="button">Load Feed</button>
+        <button id="btn-retry" type="button" class="secondary hidden">Retry</button>
+      </div>
+    </div>
+
+    <div id="status-box" class="status info hidden"></div>
+
+    <div class="card">
+      <div class="filter-bar">
+        <button type="button" class="filter-btn active" data-source="all">All sources</button>
+        <button type="button" class="filter-btn" data-source="youtube">YouTube</button>
+        <button type="button" class="filter-btn" data-source="hacker_news">Hacker News</button>
+      </div>
+      <div id="feed-summary" class="meta" style="margin-bottom: 0.75rem;"></div>
+      <div id="feed-list" class="feed-list"></div>
+    </div>
+  </main>
+
+  <script src="config.js"></script>
+  <script>
+    const API_BASE = window.APP_CONFIG.API_BASE_URL.replace(/\/$/, "");
+    const TIMEOUT_MS = window.APP_CONFIG.REQUEST_TIMEOUT_MS || 65000;
+
+    let allItems = [];
+    let activeSource = "all";
+    let requestCounter = 0;
+
+    const statusBox = document.getElementById("status-box");
+    const retryBtn = document.getElementById("btn-retry");
+    const feedSummary = document.getElementById("feed-summary");
+    const feedList = document.getElementById("feed-list");
+
+    function showStatus(message, type = "info", showRetry = false) {
+      statusBox.textContent = message;
+      statusBox.className = `status ${type}`;
+      statusBox.classList.remove("hidden");
+      retryBtn.classList.toggle("hidden", !showRetry);
+    }
+
+    function clearStatus() {
+      statusBox.classList.add("hidden");
+      retryBtn.classList.add("hidden");
+    }
+
+    function isSafeHttpUrl(url) {
+      try {
+        const parsed = new URL(url);
+        return parsed.protocol === "http:" || parsed.protocol === "https:";
+      } catch {
+        return false;
+      }
+    }
+
+    function formatUtcDate(isoString) {
+      if (!isoString) return "Unknown time";
+      const d = new Date(isoString);
+      if (isNaN(d.getTime())) return isoString;
+      return d.toISOString().replace("T", " ").slice(0, 16) + " UTC";
+    }
+
+    async function fetchWithTimeout(url, timeoutMs = TIMEOUT_MS) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(url, { signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    function renderFeed() {
+      feedList.innerHTML = "";
+      const filtered = activeSource === "all"
+        ? allItems
+        : allItems.filter((item) => item.source === activeSource);
+
+      feedSummary.textContent = `Showing ${filtered.length} of ${allItems.length} item(s).`;
+
+      if (filtered.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "meta";
+        empty.textContent = "No items match the current tags and source filter.";
+        feedList.appendChild(empty);
+        return;
+      }
+
+      filtered.forEach((item) => {
+        const card = document.createElement("article");
+        card.className = "feed-card";
+
+        if (item.thumbnail && isSafeHttpUrl(item.thumbnail)) {
+          const img = document.createElement("img");
+          img.className = "feed-thumb";
+          img.src = item.thumbnail;
+          img.alt = item.title;
+          img.loading = "lazy";
+          card.appendChild(img);
+        }
+
+        const body = document.createElement("div");
+        body.className = "feed-body";
+
+        if (isSafeHttpUrl(item.url)) {
+          const link = document.createElement("a");
+          link.className = "feed-title";
+          link.href = item.url;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = item.title;
+          body.appendChild(link);
+        } else {
+          const title = document.createElement("div");
+          title.className = "feed-title";
+          title.textContent = item.title;
+          body.appendChild(title);
+        }
+
+        const meta = document.createElement("div");
+        meta.className = "meta";
+
+        const badge = document.createElement("span");
+        badge.className = `source-badge source-${item.source}`;
+        badge.textContent = item.source === "youtube" ? "YouTube" : "Hacker News";
+        meta.appendChild(badge);
+
+        const creatorSpan = document.createElement("span");
+        creatorSpan.textContent = `by ${item.creator} · ${formatUtcDate(item.published_at)}`;
+        meta.appendChild(creatorSpan);
+
+        body.appendChild(meta);
+        card.appendChild(body);
+        feedList.appendChild(card);
+      });
+    }
+
+    async function loadFeed() {
+      const rawTags = document.getElementById("tags-input").value.trim();
+      if (!rawTags) {
+        showStatus("Please enter at least one keyword or tag (e.g., ai, agents).", "warn");
+        return;
+      }
+
+      const myReqId = ++requestCounter;
+      showStatus("Fetching latest content from YouTube and Hacker News... (If the server is waking up, this can take about a minute.)", "info");
+
+      try {
+        const resp = await fetchWithTimeout(`${API_BASE}/api/feed?tags=${encodeURIComponent(rawTags)}`);
+        if (myReqId !== requestCounter) return;
+
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          showStatus(err.detail || "Feed service returned an error. Please retry.", "error", true);
+          return;
+        }
+
+        const data = await resp.json();
+        allItems = data.items || [];
+        renderFeed();
+
+        if (data.warnings && data.warnings.length > 0) {
+          showStatus(`Partial results: ${data.warnings.join(" | ")}`, "warn", true);
+        } else if (data.cached) {
+          showStatus("Showing cached feed results (30-min cache to protect YouTube quota).", "info");
+        } else {
+          clearStatus();
+        }
+      } catch (err) {
+        if (myReqId !== requestCounter) return;
+        const msg = err.name === "AbortError"
+          ? "Request timed out while waking the server. Please retry."
+          : "Could not reach the backend service. Please retry.";
+        showStatus(msg, "error", true);
+      }
+    }
+
+    document.getElementById("btn-fetch").addEventListener("click", loadFeed);
+    document.getElementById("btn-retry").addEventListener("click", loadFeed);
+    document.getElementById("tags-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") loadFeed();
+    });
+
+    document.querySelectorAll(".filter-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".filter-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        activeSource = btn.dataset.source;
+        renderFeed();
+      });
+    });
+
+    loadFeed();
+  </script>
+</body>
+</html>
